@@ -114,6 +114,17 @@
 				transition: background-color 0.2s;
 			}
 
+			#connection {
+				margin-top: 0.5rem;
+				padding: 0.4rem 0.9rem;
+				border: 1px solid var(--border-color);
+				border-radius: 4px;
+				background: white;
+				color: var(--text-color);
+				font: inherit;
+				font-size: 0.85rem;
+			}
+
 			#send-button:hover {
 				background-color: var(--primary-hover);
 			}
@@ -146,6 +157,7 @@
 		<header>
 			<h1>Misty Haze</h1>
 			<p>Powered by Cloudflare Workers AI</p>
+			<button id="connection">Connection settings</button>
 		</header>
 
 		<div class="chat-container">
@@ -177,6 +189,9 @@
 			<p>Misty Haze &copy; 2026 · Cloudflare Workers AI</p>
 		</footer>
 
+		<!-- misty-client.js and misty-connect.js come from public/shared (see build.gradle.kts). -->
+		<script src="misty-client.js"></script>
+		<script src="misty-connect.js"></script>
 		<script src="chat.js"></script>
 	</body>
 </html>

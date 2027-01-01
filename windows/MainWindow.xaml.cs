@@ -1,6 +1,3 @@
-using System.Net.Http;
-using System.Text;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,13 +7,9 @@ namespace MistyHaze;
 
 public partial class MainWindow : Window
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(5) };
-    private readonly List<ChatMessage> _history = [];
+    private readonly MistyClient _client = new();
     private string _mode = "chat";
     private bool _busy;
-
-    // Set MISTY_API_URL before launching the EXE, or replace this default with the deployed Worker URL.
-    private readonly string _apiBase = Environment.GetEnvironmentVariable("MISTY_API_URL")?.TrimEnd('/') ?? "http://localhost:8787";
 
     public MainWindow()
     {
@@ -29,6 +22,10 @@ public partial class MainWindow : Window
     private void Code_Click(object sender, RoutedEventArgs e) => SelectMode("code");
     private void Agent_Click(object sender, RoutedEventArgs e) => SelectMode("agent");
 
+    private void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
+
+    private void OpenSettings(string note = "") => new SettingsWindow(_client, note) { Owner = this }.ShowDialog();
+
     private void SelectMode(string mode)
     {
         _mode = mode;
@@ -40,7 +37,7 @@ public partial class MainWindow : Window
 
     private async void Send_Click(object sender, RoutedEventArgs e) => await SendAsync();
 
-    private async void Prompt_KeyDown(object sender, KeyEventArgs e)
+    private async void Prompt_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers != ModifierKeys.Shift)
         {
@@ -60,50 +57,23 @@ public partial class MainWindow : Window
         StatusText.Foreground = (Brush)FindResource("Accent");
         PromptBox.Clear();
         AddBubble("YOU", prompt, false);
-        _history.Add(new ChatMessage("user", prompt));
         var assistant = AddBubble("MISTY", "", true);
 
         try
         {
-            var payload = JsonSerializer.Serialize(new { messages = _history, mode = _mode });
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{_apiBase}/api/chat")
-            {
-                Content = new StringContent(payload, Encoding.UTF8, "application/json")
-            };
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            using var reader = new StreamReader(stream);
-            var text = new StringBuilder();
-
-            while (await reader.ReadLineAsync() is { } line)
-            {
-                if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
-                var data = line[5..].Trim();
-                if (data == "[DONE]") continue;
-                try
-                {
-                    using var json = JsonDocument.Parse(data);
-                    var root = json.RootElement;
-                    var part = root.TryGetProperty("response", out var r) && r.ValueKind == JsonValueKind.String
-                        ? r.GetString()
-                        : root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 && choices[0].TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var content)
-                            ? content.GetString()
-                            : null;
-                    if (!string.IsNullOrEmpty(part))
-                    {
-                        text.Append(part);
-                        Dispatcher.Invoke(() => assistant.Text = text.ToString());
-                    }
-                }
-                catch (JsonException) { }
-            }
-
-            if (text.Length > 0) _history.Add(new ChatMessage("assistant", text.ToString()));
+            var connection = ConnectionSettings.Load();
+            await _client.AskAsync(connection.BaseUrl, connection.Token, prompt, _mode,
+                text => { assistant.Text = text; ConversationScroll.ScrollToEnd(); },
+                progress => StatusText.Text = $"● {progress}");
         }
-        catch (Exception ex)
+        catch (MistyException ex)
         {
-            assistant.Text = $"Connection error: {ex.Message}";
+            assistant.Text = assistant.Text.Length > 0 ? $"{assistant.Text}\n\n{ex.Message}" : ex.Message;
+            if (ex.FixInSettings) OpenSettings(ex.Message);
+        }
+        catch (Exception)
+        {
+            assistant.Text = "Something went wrong in the app. Try again.";
         }
         finally
         {
@@ -125,6 +95,4 @@ public partial class MainWindow : Window
         ConversationScroll.ScrollToEnd();
         return bubble;
     }
-
-    private sealed record ChatMessage(string role, string content);
 }
