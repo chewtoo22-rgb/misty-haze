@@ -34,6 +34,9 @@ android {
         jvmTarget = "17"
     }
 
+    // The Worker client and Connection settings are shared with the web UI.
+    sourceSets["main"].assets.srcDir("../../public/shared")
+
     buildFeatures {
         viewBinding = true
     }

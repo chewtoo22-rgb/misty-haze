@@ -1,6 +1,8 @@
 package com.mistyhaze.app
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -12,10 +14,6 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-
-    // Change this to your deployed Worker URL when ready, e.g. "https://misty-haze.your-subdomain.workers.dev"
-    // Leave as null/empty to load the bundled local UI from assets.
-    private val remoteBaseUrl: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,8 +28,9 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            allowFileAccess = true
-            allowContentAccess = true
+            // Bundled assets still load; other files and content URIs stay out of reach.
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
             setSupportZoom(false)
             builtInZoomControls = false
@@ -45,16 +44,22 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                return false
+                // Only the bundled page may run here, because it can read the saved token.
+                val url = request?.url ?: return true
+                if (url.toString().startsWith(ASSET_ROOT)) return false
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, url))
+                } catch (e: ActivityNotFoundException) {
+                    // No app on this device opens that link.
+                }
+                return true
             }
         }
 
         webView.webChromeClient = WebChromeClient()
 
-        val url = remoteBaseUrl?.takeIf { it.isNotBlank() }
-            ?: "file:///android_asset/index.html"
-
-        webView.loadUrl(url)
+        webView.addJavascriptInterface(ConnectionStore(applicationContext), "MistyNative")
+        webView.loadUrl(ASSET_ROOT + "index.html")
     }
 
     @Deprecated("Deprecated in Java")
@@ -70,5 +75,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         webView.destroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val ASSET_ROOT = "file:///android_asset/"
     }
 }

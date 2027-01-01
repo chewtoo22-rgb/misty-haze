@@ -1,6 +1,25 @@
 # Misty Haze
 
-> **Live Worker:** `src/worker.js` is the Misty Haze 6.3.0 agent that runs on Cloudflare (a Durable Object per session, D1 memory, Browser Rendering for web search, and Workers AI models `llama-3.3-70b-instruct-fp8-fast`, `gpt-oss-20b` and `qwen2.5-coder-32b-instruct`). Its API lives under `/api/` (`/api/stream`, `/api/message`, `/api/state`, `/api/history`, `/api/control`, `/api/diagnostics`, with `?session=`). Every API call must send `Authorization: Bearer <api_token>`, the Worker's `api_token` secret; calls without it get 401. `?session=` must be 1-64 characters from `A-Z a-z 0-9 _ -` (400 otherwise; a missing or empty `?session=` means the `default` session), request bodies are capped at 1 MiB (413), GET routes (`state`, `history`, `diagnostics`, `telemetry`) and POST routes (`stream`, `message`, `control`) answer other methods with 405, and invalid JSON on `stream`/`message` gets 400. The template chat code in `src/index.ts` and the clients in `public/`, `android/` and `windows/` call `/api/chat`, which the live Worker does not serve, and they are not deployed. D1 schema: `schema.sql`.
+> **Live Worker:** `src/worker.js` is the Misty Haze 6.3.0 agent that runs on Cloudflare (a Durable Object per session, D1 memory, Browser Rendering for web search, and Workers AI models `llama-3.3-70b-instruct-fp8-fast`, `gpt-oss-20b` and `qwen2.5-coder-32b-instruct`). Its API lives under `/api/` (`/api/stream`, `/api/message`, `/api/state`, `/api/history`, `/api/control`, `/api/diagnostics`, with `?session=`). Every API call must send `Authorization: Bearer <api_token>`, the Worker's `api_token` secret; calls without it get 401. `?session=` must be 1-64 characters from `A-Z a-z 0-9 _ -` (400 otherwise; a missing or empty `?session=` means the `default` session), request bodies are capped at 1 MiB (413), GET routes (`state`, `history`, `diagnostics`, `telemetry`) and POST routes (`stream`, `message`, `control`) answer other methods with 405, and invalid JSON on `stream`/`message` gets 400. The template chat code in `src/index.ts` is not deployed. D1 schema: `schema.sql`.
+
+## Apps
+
+The web UI (`public/`), the Android app (`android/`) and the Windows app (`windows/`) call the live Worker like this:
+
+| Call | Used for |
+| --- | --- |
+| `GET /api/state` | **Save and test** in Connection settings |
+| `POST /api/stream` with `{"content": "..."}` | Chat. The answer streams back as server-sent events |
+
+Both need `Authorization: Bearer <api_token>`. Open **Connection settings** in the app once and enter your Worker's address and token. Neither is in the code.
+
+| App | Where the token is kept |
+| --- | --- |
+| Android | Encrypted with a key held in the Android Keystore |
+| Windows | `%LOCALAPPDATA%\MistyHaze\connection.json`, encrypted for your Windows account (DPAPI) |
+| Web | This tab only, or the browser's local storage if you tick **Remember on this device** |
+
+The Worker does not serve the web UI: open `public/index.html` in a browser. The web and Android apps share `public/shared/`. `windows/MistyClient.cs` does the same job for Windows, so change them together.
 
 ## Original template notes
 
@@ -108,7 +127,7 @@ npm wrangler tail
 
 The backend is built with Cloudflare Workers and uses the Workers AI platform to generate responses. The main components are:
 
-1. **API Endpoint** (`/api/chat`): Accepts POST requests with chat messages and streams responses
+1. **API Endpoint** (`/api/stream`): Accepts POST requests with `{"content": "..."}` and streams responses
 2. **Streaming**: Uses Server-Sent Events (SSE) for real-time streaming of AI responses
 3. **Workers AI Binding**: Connects to Cloudflare's AI service via the Workers AI binding
 
