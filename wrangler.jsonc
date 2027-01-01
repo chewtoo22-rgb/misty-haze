@@ -9,6 +9,10 @@
 	"name": "misty-haze",
 	"main": "src/worker.js",
 	"compatibility_date": "2026-03-24",
+	// The apps use the workers.dev address. Keep per-version URLs off: versions from before
+	// the token check would be open to anyone with the link. Left out, Wrangler turns them on.
+	"workers_dev": true,
+	"preview_urls": false,
 	"ai": {
 		"binding": "AI"
 	},
