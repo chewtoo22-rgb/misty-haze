@@ -1,7 +1,6 @@
 /**
- * Mirrors the misty-haze Worker that is live on Cloudflare (Misty Haze 6.3.0,
- * uploaded through the API on Sept 13, 2026). Bindings and settings below match
- * the live Worker so a deploy from this repo replaces it with the same code.
+ * Settings of the misty-haze Worker that is live on Cloudflare. The bindings match
+ * the live Worker, so a deploy from this repo replaces its code and nothing else.
  * https://developers.cloudflare.com/workers/wrangler/configuration/
  */
 {

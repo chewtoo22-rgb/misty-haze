@@ -10,6 +10,7 @@
 	"use strict";
 
 	const KEY = "misty-connection";
+	const FORGET = KEY + "-forgotten";
 	const native = root.MistyNative;
 
 	const parse = (json) => {
@@ -30,15 +31,29 @@
 	function save({ baseUrl, token }, remember) {
 		const json = JSON.stringify({ baseUrl, token });
 		if (native) return native.save(json);
-		localStorage.removeItem(KEY);
-		sessionStorage.setItem(KEY, json);
-		if (remember) localStorage.setItem(KEY, json);
+		// One copy only, so that every open tab follows a remembered token when it changes.
+		(remember ? localStorage : sessionStorage).setItem(KEY, json);
+		(remember ? sessionStorage : localStorage).removeItem(KEY);
 		return true;
 	}
 
 	/** Removes the token and keeps the address. */
 	function forget() {
-		return save({ baseUrl: load().baseUrl, token: "" }, !native && localStorage.getItem(KEY) !== null);
+		const { baseUrl } = load();
+		if (native) return save({ baseUrl, token: "" });
+		if (localStorage.getItem(KEY) !== null) localStorage.setItem(KEY, JSON.stringify({ baseUrl, token: "" }));
+		sessionStorage.removeItem(KEY);
+		if (localStorage.getItem(KEY) === null) sessionStorage.setItem(KEY, JSON.stringify({ baseUrl, token: "" }));
+		// Tells the other open tabs to drop their own copy.
+		localStorage.setItem(FORGET, String(Date.now()));
+		localStorage.removeItem(FORGET);
+		return true;
+	}
+	if (!native) {
+		root.addEventListener?.("storage", (event) => {
+			if (event.key !== FORGET || !event.newValue || sessionStorage.getItem(KEY) === null) return;
+			sessionStorage.setItem(KEY, JSON.stringify({ baseUrl: parse(sessionStorage.getItem(KEY)).baseUrl, token: "" }));
+		});
 	}
 
 	const STYLE = `

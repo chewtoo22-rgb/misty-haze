@@ -1,45 +1,533 @@
 import { DurableObject } from "cloudflare:workers";
 const M={fast:"@cf/meta/llama-3.3-70b-instruct-fp8-fast",reason:"@cf/openai/gpt-oss-20b",coder:"@cf/qwen/qwen2.5-coder-32b-instruct"};
-const MISTY_VERSION="6.3.0";/*MISTY_63_CORE*/
+const MISTY_VERSION="6.4.0";
 const H={"content-type":"application/json; charset=utf-8","cache-control":"no-store","access-control-allow-origin":"*","access-control-allow-headers":"content-type,authorization","access-control-allow-methods":"GET,POST,OPTIONS"};
 const J=(x,s=200)=>new Response(JSON.stringify(x),{status:s,headers:H});
-async function runAI(env,model,messages,max=1800){try{const r=await env.AI.run(model,{messages,temperature:.35,max_tokens:max});return String(r?.response??r?.output_text??r?.content??"")}catch(e){if(model!==M.fast){const r=await env.AI.run(M.fast,{messages,temperature:.35,max_tokens:max});return String(r?.response??r?.output_text??r?.content??"")}throw e}}
-async function streamAI(env,model,messages,max,onToken){const stream=await env.AI.run(model,{messages,temperature:.35,max_tokens:max,stream:true});const reader=stream.getReader();const dec=new TextDecoder();let buf="",full="";while(true){const q=await reader.read();if(q.done)break;buf+=dec.decode(q.value,{stream:true});const lines=buf.split(String.fromCharCode(10));buf=lines.pop()||"";for(let line of lines){if(line.charCodeAt(line.length-1)===13)line=line.slice(0,-1);if(line.indexOf("data:")!==0)continue;const d=line.slice(5).trim();if(!d||d==="[DONE]")continue;try{const o=JSON.parse(d);const t=o.response??o.delta?.content??o.content??o.choices?.[0]?.delta?.content??"";if(t){full+=t;if(onToken)await onToken(t)}}catch{}}}return full}
-function unwrapDdg(href){try{if(!href)return"";let h=String(href).trim();if(h.indexOf("//")===0)h="https:"+h;if(h.indexOf("http")!==0)return h;const u=new URL(h);const real=u.searchParams.get("uddg");if(real)return decodeURIComponent(real);return h}catch{return String(href||"")}}
-function parseDdgHtml(h){const out=[];let idx=0;const marker="href="+String.fromCharCode(34);const classMark="result__a";while(out.length<6){const a=h.indexOf(classMark,idx);if(a<0)break;const hrefPos=h.indexOf(marker,a);if(hrefPos<0||hrefPos>a+200){idx=a+1;continue}const u1=hrefPos+marker.length;const u2=h.indexOf(String.fromCharCode(34),u1);if(u2<=u1){idx=a+1;continue}const rawHref=h.slice(u1,u2);const t1=h.indexOf(">",u2)+1;const t2=h.indexOf("<",t1);let title=t2>t1?h.slice(t1,t2).trim():"";title=title.split("&").join("&");let snippet="";const snipPos=h.indexOf("result__snippet",u2);if(snipPos>0&&snipPos<u2+800){const s1=h.indexOf(">",snipPos)+1;const s2=h.indexOf("<",s1);if(s2>s1)snippet=h.slice(s1,s2).split("&").join("&").trim()}const url=unwrapDdg(rawHref);if(url&&title&&url.indexOf("duckduckgo.com")<0)out.push({rank:out.length+1,title:title.slice(0,200),url:url.slice(0,500),snippet:snippet.slice(0,300)});idx=t2>0?t2:a+1}return out}
-function parseMdLinks(md){const out=[];const lines=String(md||"").split(String.fromCharCode(10));for(const line of lines){if(out.length>=6)break;const p=line.indexOf("](http");if(p<0)continue;let titleStart=line.lastIndexOf("[",p);if(titleStart<0)continue;const title=line.slice(titleStart+1,p).trim();let href=line.slice(p+2);const end=href.indexOf(")");if(end>0)href=href.slice(0,end);const url=unwrapDdg(href);if(url&&title&&title.length>3&&url.indexOf("duckduckgo.com")<0&&url.indexOf("http")===0)out.push({rank:out.length+1,title:title.slice(0,200),url:url.slice(0,500),snippet:""})}return out}
-async function webSearch(env,q){try{let out=[];const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q);if(env&&env.BROWSER){try{const r=await env.BROWSER.quickAction("content",{url:ddgUrl,gotoOptions:{waitUntil:"domcontentloaded",timeout:20000}});let html="";if(typeof r==="string")html=r;else if(r&&r.result)html=String(r.result);else if(r&&typeof r.text==="function")html=String(await r.text());else if(r&&r.ok===false)html="";else html=String(r||"");out=parseDdgHtml(html);if(out.length===0){const r2=await env.BROWSER.quickAction("markdown",{url:ddgUrl,gotoOptions:{waitUntil:"domcontentloaded",timeout:20000}});let md="";if(typeof r2==="string")md=r2;else if(r2&&r2.result)md=String(r2.result);else md=String(r2||"");out=parseMdLinks(md)}}catch{}}if(out.length===0){try{const r3=await fetch("https://r.jina.ai/"+ddgUrl,{headers:{"user-agent":"MistyHaze/6.2"}});if(r3.ok){const md=await r3.text();out=parseMdLinks(md)}}catch{}}return out}catch{return[]}}
-async function browsePage(env,url){try{if(!env.BROWSER||!url)return null;const clean=String(url).slice(0,500);if(clean.indexOf("http")!==0)return null;const r=await env.BROWSER.quickAction("markdown",{url:clean,gotoOptions:{waitUntil:"domcontentloaded",timeout:15000}});if(!r)return null;if(typeof r==="string")return r.slice(0,8000);if(r.result)return String(r.result).slice(0,8000);if(typeof r.text==="function")return String(await r.text()).slice(0,8000);return String(r).slice(0,8000)}catch(e){return null}}
-async function loadMem(env){try{const r=await env.MISTY_DB.prepare("SELECT content FROM memories ORDER BY created_at DESC LIMIT 8").all();return (r.results||[]).map(x=>x.content).join(String.fromCharCode(10))}catch{return""}}
-async function saveMem(env,s,c){try{await env.MISTY_DB.prepare("INSERT INTO memories(id,type,content,source,confidence,relevance,created_at) VALUES(?,?,?,?,?,?,?)").bind("m_"+crypto.randomUUID(),"conversation",String(c).slice(0,3000),s,.9,.8,new Date().toISOString()).run()}catch{}}
-function intent(x){const l=x.toLowerCase();return{research:l.includes("search")||l.includes("latest")||l.includes("news")||l.includes("find ")||l.includes("look up")||l.includes("what is")||l.includes("who is")||l.includes("current")||l.includes("browse")||l.includes("website")||l.includes("pricing"),code:l.includes("code")||l.includes("script")||l.includes("python")||l.includes("javascript")||l.includes("typescript")||l.includes("function")||l.includes("debug")||l.includes("api"),complex:x.length>280||l.includes("plan")||l.includes("analyze")||l.includes("architecture")||l.includes("strategy")||l.includes("step by step"),browse:l.includes("browse")||l.includes("open url")||l.includes("read this page")||l.includes("website")}}
-class MistyAgentDO extends DurableObject{
-constructor(ctx,env){super(ctx,env);this.env=env;this.session=ctx.id.toString();this.live={status:"idle",phase:"idle",progress:0,mission:"",active:[],message:"Ready",response:"",tasks:[],critic:"",updated:Date.now()}}
-async setLive(p){this.live={...this.live,...p,updated:Date.now()};try{await this.ctx.storage.put("live",this.live)}catch{}}
-async getLive(){try{const v=await this.ctx.storage.get("live");if(v)this.live=v}catch{}return this.live}
-async telemetry(){try{return{session:this.session,live:await this.getLive(),agents:(await this.ctx.storage.get("telemetry"))||[],missions:(await this.ctx.storage.get("missionTelemetry"))||[]}}catch(e){return{session:this.session,agents:[],missions:[],error:String(e?.message||e)}}}
-async pausePoint(runId){while(await this.ctx.storage.get("pause:"+runId)){await new Promise(r=>setTimeout(r,350))}return !(await this.ctx.storage.get("cancel:"+runId))}
-async fetch(req){const u=new URL(req.url);if(req.method==="OPTIONS")return new Response(null,{status:204,headers:H});
-if(u.pathname==="/state")return J({session:this.session,live:await this.getLive(),architecture:"planner->tools->specialists->critic->synthesis",version:MISTY_VERSION});
-if(u.pathname==="/diagnostics"){const out={service:"misty-haze",version:MISTY_VERSION,at:new Date().toISOString(),checks:{}};try{const t=Date.now();const x=await this.env.AI.run(M.fast,{messages:[{role:"user",content:"Reply with exactly MISTY_OK"}],max_tokens:8,temperature:0});out.checks.ai={ok:true,ms:Date.now()-t,response:String(x?.response??"").slice(0,40)}}catch(e){out.checks.ai={ok:false,error:String(e?.message||e)}}try{const t=Date.now();await this.env.MISTY_DB.prepare("SELECT 1 AS ok").all();out.checks.d1={ok:true,ms:Date.now()-t}}catch(e){out.checks.d1={ok:false,error:String(e?.message||e)}}out.checks.browser={ok:!!this.env.BROWSER};try{const t=Date.now();const s=await webSearch(this.env,"cloudflare workers");out.checks.search={ok:s.length>0,ms:Date.now()-t,results:s.length,sample:s.slice(0,2).map(x=>({title:x.title,url:x.url}))}}catch(e){out.checks.search={ok:false,error:String(e?.message||e)}}out.checks.do={ok:true};out.ok=!!(out.checks.ai&&out.checks.ai.ok&&out.checks.d1&&out.checks.d1.ok);return J(out,out.ok?200:503)}
-if(u.pathname==="/history"){const h=(await this.ctx.storage.get("history"))||[];return J({session:this.session,history:h.slice(-40),count:h.length})}
-if(u.pathname==="/telemetry")return J(await this.telemetry());
-if(u.pathname==="/control"&&req.method==="POST"){const b=(await req.json().catch(()=>null))||{};const action=String(b.action||"").toLowerCase();const live=await this.getLive();const runId=String(b.runId||live.runId||"");if(action==="cancel"){await this.ctx.storage.put("cancel:"+runId,{at:Date.now()});await this.setLive({status:"cancelled",phase:"cancelled",progress:100,active:[],message:"Cancelled"});return J({ok:true,action,runId})}if(action==="pause"){await this.ctx.storage.put("pause:"+runId,true);await this.setLive({status:"paused",phase:"paused",message:"Paused"});return J({ok:true,action,runId})}if(action==="resume"){await this.ctx.storage.delete("pause:"+runId);await this.setLive({status:"working",phase:"resuming",message:"Resumed"});return J({ok:true,action,runId})}return J({ok:false,error:"unknown"},400)}
-if(u.pathname==="/stream"&&req.method==="POST"){const b=await req.json().catch(()=>null);if(!b||typeof b!=="object")return J({error:"Invalid JSON body"},400);const input=String(b.content||"").trim().slice(0,12000);if(!input)return J({error:"Missing content"},400);const runId="run_"+crypto.randomUUID().replaceAll("-","").slice(0,16);return this.openStream(input,runId)}
-if(u.pathname==="/message"&&req.method==="POST"){const b=await req.json().catch(()=>null);if(!b||typeof b!=="object")return J({error:"Invalid JSON body"},400);const input=String(b.content||"").trim().slice(0,12000);if(!input)return J({error:"Missing content"},400);return J(await this.runMission(input,"sync_"+crypto.randomUUID().slice(0,8),null))}
-return J({error:"Not found"},404)}
-openStream(input,runId){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const enc=new TextEncoder();let closed=false;const send=async o=>{if(closed)return;try{await writer.write(enc.encode("data: "+JSON.stringify(o)+String.fromCharCode(10,10)))}catch{closed=true}};const hb=setInterval(()=>send({type:"heartbeat",runId,ts:Date.now()}),8000);(async()=>{try{await send({type:"status",runId,phase:"planning",progress:5,active:["core"],message:"Mission received"});const result=await this.runMission(input,runId,send);await send({type:"done",runId,response:String(result?.response||""),critic:result?.critic||"",tasks:result?.tasks||[]})}catch(e){await send({type:"error",message:String(e?.message||e)})}finally{clearInterval(hb);if(!closed){closed=true;try{await writer.close()}catch{}}}})();return new Response(readable,{headers:{"content-type":"text/event-stream; charset=utf-8","cache-control":"no-cache, no-transform","connection":"keep-alive","access-control-allow-origin":"*"}})}
-async runMission(input,runId,send){await this.setLive({runId,status:"working",phase:"planning",progress:8,active:["core"],mission:input.slice(0,160),missionStarted:Date.now(),message:"Classifying mission",response:"",tasks:[],critic:""});const i=intent(input);
-const web=i.research?await webSearch(this.env,input):[];if(send)await send({type:"research",count:web.length,results:web.slice(0,5)});
-let pageText="";if((i.research||i.browse)&&web[0]?.url){await this.setLive({phase:"browsing",progress:20,active:["browser"],message:"Reading page with browser tool"});if(send)await send({type:"browser",url:web[0].url,status:"loading"});pageText=(await browsePage(this.env,web[0].url))||"";if(send)await send({type:"browser",url:web[0].url,status:pageText?"ok":"skip",chars:pageText.length})}
-const mem=await loadMem(this.env);if(send)await send({type:"memory",items:mem?mem.split(String.fromCharCode(10)).filter(Boolean).length:0});
-const specialists=[{agent:"core",job:"Solve the request with clear reasoning and a concrete answer."}];if(i.research)specialists.push({agent:"researcher",job:"Extract verified facts from web evidence and any browsed page content."});if(i.code)specialists.push({agent:"coder",job:"Provide concrete technical or code guidance."});if(i.complex)specialists.push({agent:"planner",job:"Produce a prioritized multi-step plan."});if(send)await send({type:"mesh",agents:specialists.map(s=>s.agent),mode:"parallel"});await this.setLive({phase:"thinking",progress:28,active:specialists.map(s=>s.agent),message:"Specialist mesh engaged"});
-const task=async s=>{if(!(await this.pausePoint(runId)))return{agent:s.agent,output:"Mission cancelled.",ms:0,cancelled:true};const model=s.agent==="coder"?M.coder:s.agent==="planner"?M.reason:M.fast;const system="You are the "+s.agent+" specialist in Misty Haze. Be concrete, evidence-aware and actionable. Never claim an action or tool use that did not occur.";const started=Date.now();let output="",error="",retries=0;for(let attempt=0;attempt<2&&!output.trim();attempt++){if(attempt)retries++;try{output=await runAI(this.env,model,[{role:"system",content:system},{role:"user",content:"Mission: "+input+String.fromCharCode(10)+"Task: "+s.job+String.fromCharCode(10)+"Web: "+JSON.stringify(web).slice(0,4500)+String.fromCharCode(10)+"Page: "+String(pageText).slice(0,5000)+String.fromCharCode(10)+"Memory: "+mem.slice(0,2500)}],1500);if(!output.trim())error="empty output"}catch(e){error=String(e?.message||e);output=""}if(!output.trim()&&attempt===0)await new Promise(r=>setTimeout(r,250))}const item={agent:s.agent,output:output||"Specialist unavailable: "+error,ms:Date.now()-started,retries,error:error||null,model};if(send)await send({type:"specialist",agent:s.agent,preview:String(item.output).slice(0,700),ms:item.ms,retries:item.retries,model});return item};
-const findings=(await Promise.all(specialists.map(task))).filter(x=>!x.cancelled);if(findings.length===0){await this.setLive({status:"cancelled",phase:"cancelled",progress:100,active:[],message:"Cancelled"});return{response:"Mission cancelled.",tasks:[],critic:"",runId}}
-await this.setLive({phase:"synthesizing",progress:62,active:["core","critic"],message:"Synthesizing",tasks:findings});const draft=await runAI(this.env,M.reason,[{role:"system",content:"You are Misty Haze synthesis engine. Combine specialist findings into one accurate actionable answer. Use web and page evidence. Separate facts from assumptions."},{role:"user",content:"Request: "+input+String.fromCharCode(10)+"Findings: "+JSON.stringify(findings).slice(0,10000)+String.fromCharCode(10)+"Web: "+JSON.stringify(web).slice(0,3000)+String.fromCharCode(10)+"Page: "+String(pageText).slice(0,3000)}],2000);
-await this.setLive({phase:"verifying",progress:78,active:["critic"],message:"Critic check"});const critic=await runAI(this.env,M.fast,[{role:"system",content:"You are the critic. Find unsupported claims, omissions, contradictions. Return corrections only, or APPROVED."},{role:"user",content:"Request: "+input+String.fromCharCode(10)+"Draft: "+draft}],700);
-await this.setLive({phase:"finalizing",progress:90,active:["core"],message:"Final answer",critic});if(send)await send({type:"stream_start",model:M.fast});const msgs=[{role:"system",content:"You are Misty Haze, a full agentic AI with tools. Deliver the best direct answer after applying critic feedback."},{role:"user",content:"Request: "+input+String.fromCharCode(10)+"Draft: "+draft+String.fromCharCode(10)+"Critic: "+critic}];const final=send?await streamAI(this.env,M.fast,msgs,2200,async t=>send({type:"token",content:t})):await runAI(this.env,M.fast,msgs,2200);
-await saveMem(this.env,this.session,"USER: "+input.slice(0,400));await saveMem(this.env,this.session,"MISTY: "+String(final).slice(0,1200));const hist=(await this.ctx.storage.get("history"))||[];hist.push({role:"user",content:input,at:Date.now(),runId});hist.push({role:"assistant",content:final,at:Date.now(),runId});await this.ctx.storage.put("history",hist.slice(-40));const missionTelemetry={runId,ok:!!String(final||"").trim(),missionMs:Date.now()-(this.live?.missionStarted||Date.now()),at:new Date().toISOString(),specialists:findings.map(f=>({agent:f.agent,ms:f.ms||0,retries:f.retries||0,model:f.model||null,error:f.error||null})),webResults:web.length,browserChars:pageText.length};const mt=(await this.ctx.storage.get("missionTelemetry"))||[];mt.push(missionTelemetry);await this.ctx.storage.put("missionTelemetry",mt.slice(-50));await this.setLive({status:"complete",phase:"complete",progress:100,active:[],message:"Mission complete",response:final,tasks:findings,critic,telemetry:missionTelemetry});if(send)await send({type:"telemetry",...missionTelemetry});return{response:final,tasks:findings,critic,runId,telemetry:missionTelemetry}}
+
+const CALL_MS = 60000; // Longest wait for a whole model answer.
+const STREAM_IDLE_MS = 30000; // Longest silence from a model that streams.
+const MODEL_DOWN = "The AI models aren't answering right now. Try again in a minute.";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+class TimedOut extends Error {}
+class Cancelled extends Error {}
+
+/** Rejects when the work takes longer than ms. */
+function within(ms, work) {
+	let timer;
+	const late = new Promise((_, reject) => {
+		timer = setTimeout(() => reject(new TimedOut("no answer in " + ms / 1000 + " s")), ms);
+	});
+	return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** One mission that is being worked on. Lets /control pause and cancel it at any point. */
+class Run {
+	constructor(id) {
+		this.id = id;
+		this.paused = null;
+		this.cancelled = new Promise((_, reject) => {
+			this.cancel = () => {
+				this.stopped = true;
+				this.resume();
+				reject(new Cancelled("Mission cancelled."));
+			};
+		});
+		this.cancelled.catch(() => {}); // It may be cancelled between two steps.
+	}
+	pause() {
+		if (!this.paused) this.paused = new Promise((resolve) => (this.release = resolve));
+	}
+	resume() {
+		if (this.release) this.release();
+		this.paused = this.release = null;
+	}
+	/** Waits out a pause. Every step starts with it. */
+	async ready() {
+		while (this.paused) await this.paused;
+		if (this.stopped) throw new Cancelled("Mission cancelled.");
+	}
+	/** The result of some work, unless the mission is cancelled first. */
+	wait(work) {
+		return Promise.race([work, this.cancelled]);
+	}
+}
+
+/** The text of a model's answer. Llama and Qwen use `response`, gpt-oss answers as a chat completion. */
+function answerText(r) {
+	const text = r?.response ?? r?.choices?.[0]?.message?.content ?? r?.output_text ?? r?.content ?? "";
+	return typeof text === "object" ? JSON.stringify(text) : String(text);
+}
+
+// Each model twice, in case it is only busy, then another one.
+const attemptsFor = (model) => {
+	const other = model === M.fast ? M.reason : M.fast;
+	return [model, model, other, other];
+};
+
+/** Asks one model after another until one answers with text. */
+async function askModel(env, run, models, messages, max) {
+	let error;
+	let silent = "";
+	for (const [i, model] of models.entries()) {
+		if (model === silent) continue; // It has had its time.
+		if (i) await run.wait(sleep(i * 600 + Math.random() * 600));
+		await run.ready();
+		try {
+			const text = answerText(await run.wait(within(CALL_MS, env.AI.run(model, { messages, temperature: 0.35, max_tokens: max }))));
+			if (text.trim()) return { text, model, retries: i };
+			error = new Error("empty output");
+		} catch (e) {
+			if (e instanceof Cancelled) throw e;
+			if (e instanceof TimedOut) silent = model;
+			error = e;
+		}
+		console.warn("Model call failed:", model, String(error?.message || error));
+	}
+	throw error;
+}
+
+/**
+ * Streams one answer. Throws when the stream breaks off, so that half an answer never passes for a whole one.
+ * `truncated` means that the model reached the length limit.
+ */
+async function streamModel(env, run, model, messages, max, onToken) {
+	const stream = await run.wait(within(STREAM_IDLE_MS, env.AI.run(model, { messages, temperature: 0.35, max_tokens: max, stream: true })));
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	let text = "";
+	let ended = false;
+	let truncated = false;
+	const takeLine = (line) => {
+		if (!line.startsWith("data:")) return;
+		const data = line.slice(5).trim();
+		if (data === "[DONE]") {
+			ended = true;
+			return;
+		}
+		let event;
+		try {
+			event = JSON.parse(data);
+		} catch {
+			return;
+		}
+		const failure = event?.error ?? event?.errors?.[0];
+		if (failure) throw new Error("stream error: " + (failure.message || JSON.stringify(failure)));
+		const choice = event?.choices?.[0];
+		if (choice?.finish_reason) ended = true;
+		if (choice?.finish_reason === "length" || event?.usage?.completion_tokens >= max) truncated = true;
+		// Digits can arrive as JSON numbers, 0 included.
+		const token = String(event?.response ?? event?.delta?.content ?? event?.content ?? choice?.delta?.content ?? "");
+		if (token) {
+			text += token;
+			onToken(token);
+		}
+	};
+	try {
+		while (true) {
+			const { done, value } = await run.wait(within(STREAM_IDLE_MS, reader.read()));
+			buffer += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
+			const lines = buffer.split(/\r?\n/);
+			buffer = lines.pop();
+			lines.forEach(takeLine);
+			if (done) break;
+		}
+	} finally {
+		reader.cancel().catch(() => {});
+	}
+	if (!ended) throw new Error("the stream broke off");
+	if (!text.trim()) throw new Error("empty output");
+	return { text, truncated };
+}
+
+/** Search results link through DuckDuckGo, with the real address in `uddg`. Returns "" for anything that isn't a web page. */
+function unwrapDdg(href) {
+	try {
+		const url = new URL(String(href || "").trim(), "https://duckduckgo.com");
+		const real = url.searchParams.get("uddg") || url.href; // searchParams has already decoded it.
+		const { protocol, hostname } = new URL(real);
+		return /^https?:$/.test(protocol) && !/(^|\.)duckduckgo\.com$/.test(hostname) ? real : "";
+	} catch {
+		return "";
+	}
+}
+const ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'", "&nbsp;": " " };
+const plainText = (html) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|nbsp|#39|#x27);/g, (e) => ENTITIES[e]).replace(/\s+/g, " ").trim();
+const result = (rank, title, url, snippet) => ({ rank, title: title.slice(0, 200), url: url.slice(0, 500), snippet: snippet.slice(0, 300) });
+
+function parseDdgHtml(html) {
+	const out = [];
+	// Each piece after the first starts inside a result's link and runs up to the next result.
+	const links = [...html.matchAll(/<a\b[^>]*\bresult__a\b[^>]*>/g)];
+	for (const [i, link] of links.entries()) {
+		if (out.length >= 6) break;
+		const rest = html.slice(link.index + link[0].length, links[i + 1]?.index);
+		const url = unwrapDdg(plainText(/\bhref="([^"]*)"/.exec(link[0])?.[1] || ""));
+		const title = plainText(rest.split("</a>")[0]);
+		const snippet = plainText(/\bresult__snippet\b[^>]*>([\s\S]*?)<\/(?:a|div|td)>/.exec(rest)?.[1] || "");
+		if (url && title) out.push(result(out.length + 1, title, url, snippet));
+	}
+	return out;
+}
+function parseMdLinks(md) {
+	const out = [];
+	for (const line of md.split("\n")) {
+		if (out.length >= 6) break;
+		const link = /\[([^\]]+)\]\((https?:[^)\s]+)/.exec(line);
+		const url = link && unwrapDdg(link[2]);
+		if (url && link[1].trim().length > 3) out.push(result(out.length + 1, link[1].trim(), url, ""));
+	}
+	return out;
+}
+
+/** Runs a Browser Run quick action ("content" or "markdown") and returns the page, or "" when it couldn't be read. */
+async function browse(env, action, url, timeout) {
+	if (!env.BROWSER) return "";
+	try {
+		const r = await within(timeout + 10000, env.BROWSER.quickAction(action, { url, gotoOptions: { waitUntil: "domcontentloaded", timeout } }));
+		const body = r?.ok ? await r.json() : null;
+		if (body?.success && typeof body.result === "string") return body.result;
+		console.warn("Browser refused:", action, r?.status, JSON.stringify(body?.errors || ""));
+	} catch (e) {
+		console.warn("Browser failed:", action, String(e?.message || e));
+	}
+	return "";
+}
+async function webSearch(env, query) {
+	const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(query);
+	let out = parseDdgHtml(await browse(env, "content", url, 20000));
+	if (!out.length) out = parseMdLinks(await browse(env, "markdown", url, 20000));
+	if (!out.length) {
+		try {
+			const r = await fetch("https://r.jina.ai/" + url, { headers: { "user-agent": "MistyHaze/" + MISTY_VERSION }, signal: AbortSignal.timeout(20000) });
+			if (r.ok) out = parseMdLinks(await r.text());
+		} catch (e) {
+			console.warn("Search fallback failed:", String(e?.message || e));
+		}
+	}
+	return out;
+}
+
+/** Notes from the other chats. A chat's own past comes from its saved history. */
+async function loadMem(env, session) {
+	try {
+		const r = await env.MISTY_DB.prepare("SELECT content FROM memories WHERE source<>? ORDER BY created_at DESC LIMIT 4").bind(session).all();
+		return (r.results || []).map((x) => x.content);
+	} catch (e) {
+		console.error("Memory could not be read:", String(e?.message || e));
+		return [];
+	}
+}
+async function saveMem(env, session, content) {
+	try {
+		await env.MISTY_DB.prepare("INSERT INTO memories(id,type,content,source,confidence,relevance,created_at) VALUES(?,?,?,?,?,?,?)").bind("m_" + crypto.randomUUID(), "conversation", String(content).slice(0, 3000), session, 0.9, 0.8, new Date().toISOString()).run();
+	} catch (e) {
+		console.error("Memory could not be saved:", String(e?.message || e));
+	}
+}
+
+// Whole words only: "capital" is not about an API, and a zip code is not code.
+const WANTS = {
+	search: /\b(search|latest|news|look up|browse|websites?|pricing)\b/i,
+	maybeSearch: /\b(what is|what's|who is|who's|find|(?<!\b(?:my|our) )current)\b/i,
+	code: /\b((?<!\b(?:zip|postal|post|area|country|dress|promo|discount|gift|bar|qr) )cod(?:e|es|ing)|scripts?|python|javascript|typescript|functions?|debug(?:ging)?|apis?)\b/i,
+	plan: /\b(plan|plans|planning|analy[sz]e|architecture|strategy|strategies|step by step)\b/i,
+};
+const MAX_QUERY = 200;
+/**
+ * The phrase to search the web for, or "" for no search. Search sites are run by others, so a long message never
+ * goes out whole: only a sentence in it that itself asks for a search.
+ */
+function searchQuery(input) {
+	const text = input.replace(/^(code task|agent task, plan it step by step): /i, "").trim();
+	const asks =
+		text.length <= MAX_QUERY
+			? WANTS.search.test(text) || (WANTS.maybeSearch.test(text) && !WANTS.code.test(input)) ? text : ""
+			: text.split(/(?<=[.?!])\s+|\n+/).find((s) => s.length <= MAX_QUERY && /\b(search|look up|browse|latest|news)\b/i.test(s)) || "";
+	return asks.replace(/^(please |can you |could you )*((search( the web)?|look up|find)( for)? )?/i, "").replace(/\s+/g, " ").trim();
+}
+function intent(input) {
+	return { query: searchQuery(input), code: WANTS.code.test(input), plan: input.length > 280 || WANTS.plan.test(input) };
+}
+
+class MistyAgentDO extends DurableObject {
+	constructor(ctx, env) {
+		super(ctx, env);
+		this.env = env;
+		this.session = ctx.id.toString();
+		this.runs = new Map(); // Missions being worked on, by run id.
+		this.live = { status: "idle", phase: "idle", progress: 0, mission: "", active: [], message: "Ready", response: "", tasks: [], critic: "", updated: Date.now() };
+	}
+	async setLive(p) {
+		this.live = { ...this.live, ...p, updated: Date.now() };
+		try {
+			await this.ctx.storage.put("live", this.live);
+		} catch (e) {
+			console.error("State could not be saved:", String(e?.message || e));
+		}
+	}
+	async getLive() {
+		try {
+			const saved = await this.ctx.storage.get("live");
+			if (saved) this.live = saved;
+		} catch {}
+		// A restart or a deploy ends the missions of the old instance.
+		if (["working", "paused"].includes(this.live.status) && !this.runs.has(this.live.runId)) {
+			await this.setLive({ status: "interrupted", phase: "interrupted", progress: 100, active: [], message: "Interrupted before it finished. Send it again." });
+		}
+		return this.live;
+	}
+	async telemetry() {
+		try {
+			return { session: this.session, live: await this.getLive(), agents: (await this.ctx.storage.get("telemetry")) || [], missions: (await this.ctx.storage.get("missionTelemetry")) || [] };
+		} catch (e) {
+			return { session: this.session, agents: [], missions: [], error: String(e?.message || e) };
+		}
+	}
+	async fetch(req) {
+		const u = new URL(req.url);
+		if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: H });
+		if (u.pathname === "/state") return J({ session: this.session, live: await this.getLive(), architecture: "planner->tools->specialists->critic->synthesis", version: MISTY_VERSION });
+		if (u.pathname === "/diagnostics") return this.diagnostics();
+		if (u.pathname === "/history") {
+			const h = (await this.ctx.storage.get("history")) || [];
+			return J({ session: this.session, history: h.slice(-40), count: h.length });
+		}
+		if (u.pathname === "/telemetry") return J(await this.telemetry());
+		if (u.pathname === "/control" && req.method === "POST") return this.control((await req.json().catch(() => null)) || {});
+		if ((u.pathname === "/stream" || u.pathname === "/message") && req.method === "POST") {
+			const b = await req.json().catch(() => null);
+			if (!b || typeof b !== "object") return J({ error: "Invalid JSON body" }, 400);
+			const input = String(b.content || "").trim().slice(0, 12000);
+			if (!input) return J({ error: "Missing content" }, 400);
+			if (u.pathname === "/stream") return this.openStream(input, "run_" + crypto.randomUUID().replaceAll("-", "").slice(0, 16));
+			try {
+				return J(await this.runMission(input, "sync_" + crypto.randomUUID().slice(0, 8), () => {}));
+			} catch {
+				return J({ error: MODEL_DOWN }, 502);
+			}
+		}
+		return J({ error: "Not found" }, 404);
+	}
+	async control(b) {
+		const action = String(b.action || "").toLowerCase();
+		if (!["cancel", "pause", "resume"].includes(action)) return J({ ok: false, error: "unknown" }, 400);
+		const runId = String(b.runId || (await this.getLive()).runId || "");
+		const run = this.runs.get(runId);
+		if (!run) return J({ ok: false, action, runId, error: "That mission isn't running" }, 409);
+		run[action]();
+		if (action === "cancel") await this.report(runId, { status: "cancelled", phase: "cancelled", progress: 100, active: [], message: "Cancelled" });
+		if (action === "pause") await this.report(runId, { status: "paused", message: "Paused" });
+		if (action === "resume") await this.report(runId, { status: "working", message: "Resumed" });
+		return J({ ok: true, action, runId });
+	}
+	async diagnostics() {
+		const checks = {};
+		const check = async (name, work) => {
+			const t = Date.now();
+			try {
+				checks[name] = { ok: true, ms: Date.now() - t, ...(await work()) };
+				checks[name].ms = Date.now() - t;
+			} catch (e) {
+				checks[name] = { ok: false, error: String(e?.message || e) };
+			}
+		};
+		await check("ai", async () => {
+			const r = await within(STREAM_IDLE_MS, this.env.AI.run(M.fast, { messages: [{ role: "user", content: "Reply with exactly MISTY_OK" }], max_tokens: 8, temperature: 0 }));
+			return { response: answerText(r).slice(0, 40) };
+		});
+		// The columns that memory needs, so a missing or older table shows up here.
+		await check("d1", async () => void (await this.env.MISTY_DB.prepare("SELECT id,type,content,source,confidence,relevance,created_at FROM memories LIMIT 1").all()));
+		checks.browser = { ok: !!this.env.BROWSER };
+		await check("search", async () => {
+			const s = await webSearch(this.env, "cloudflare workers");
+			return { ok: s.length > 0, results: s.length, sample: s.slice(0, 2).map((x) => ({ title: x.title, url: x.url })) };
+		});
+		checks.do = { ok: true };
+		const ok = checks.ai.ok && checks.d1.ok;
+		return J({ service: "misty-haze", version: MISTY_VERSION, at: new Date().toISOString(), checks, ok }, ok ? 200 : 503);
+	}
+	openStream(input, runId) {
+		const { readable, writable } = new TransformStream();
+		const writer = writable.getWriter();
+		const encoder = new TextEncoder();
+		let open = true;
+		// Never awaited: a phone that lost its signal must not hold up the mission, which is saved for when it is back.
+		const send = (event) => {
+			if (open) writer.write(encoder.encode("data: " + JSON.stringify(event) + "\n\n")).catch(() => (open = false));
+		};
+		const heartbeat = setInterval(() => send({ type: "heartbeat", runId, ts: Date.now() }), 8000);
+		const work = (async () => {
+			send({ type: "status", runId, phase: "planning", progress: 5, active: ["core"], message: "Mission received" });
+			try {
+				const { response, critic, tasks, truncated, cancelled } = await this.runMission(input, runId, send);
+				send({ type: "done", runId, response, critic, tasks, truncated, cancelled });
+			} catch {
+				send({ type: "error", runId, message: MODEL_DOWN });
+			} finally {
+				clearInterval(heartbeat);
+				writer.close().catch(() => {});
+			}
+		})();
+		this.ctx.waitUntil?.(work);
+		return new Response(readable, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "access-control-allow-origin": "*" } });
+	}
+	/** Updates the live state, unless a newer mission has taken it over. */
+	async report(runId, p) {
+		if (this.live.runId === runId) await this.setLive(p);
+	}
+	/** Runs a mission and records how it ended, whichever way that is. */
+	async runMission(input, runId, send) {
+		const run = new Run(runId);
+		this.runs.set(runId, run);
+		try {
+			return await this.work(run, input, send);
+		} catch (e) {
+			if (e instanceof Cancelled) {
+				await this.report(runId, { status: "cancelled", phase: "cancelled", progress: 100, active: [], message: "Cancelled" });
+				return { response: "Mission cancelled.", tasks: [], critic: "", runId, cancelled: true };
+			}
+			console.error("Mission failed:", runId, String(e?.message || e));
+			await this.report(runId, { status: "error", phase: "error", progress: 100, active: [], message: MODEL_DOWN });
+			throw e;
+		} finally {
+			this.runs.delete(runId);
+		}
+	}
+	async work(run, input, send) {
+		const started = Date.now();
+		const runId = run.id;
+		await this.setLive({ runId, status: "working", phase: "planning", progress: 8, active: ["core"], mission: input.slice(0, 160), missionStarted: started, message: "Classifying mission", response: "", tasks: [], critic: "" });
+		const wants = intent(input);
+
+		const web = wants.query ? await run.wait(webSearch(this.env, wants.query)) : [];
+		send({ type: "research", count: web.length, results: web.slice(0, 5) });
+		let page = "";
+		if (web[0]) {
+			await run.ready();
+			await this.report(runId, { phase: "browsing", progress: 20, active: ["browser"], message: "Reading page with browser tool" });
+			send({ type: "browser", url: web[0].url, status: "loading" });
+			page = (await run.wait(browse(this.env, "markdown", web[0].url, 15000))).slice(0, 8000);
+			send({ type: "browser", url: web[0].url, status: page ? "ok" : "skip", chars: page.length });
+		}
+
+		const history = (await this.ctx.storage.get("history")) || [];
+		const chat = history.slice(-6).map((m) => (m.role === "user" ? "USER: " + m.content.slice(0, 500) : "MISTY: " + m.content.slice(0, 1200))).join("\n");
+		const notes = await loadMem(this.env, this.session);
+		send({ type: "memory", items: Math.min(history.length, 6) + notes.length });
+		const context = [
+			"This chat so far: " + (chat || "(nothing yet)"),
+			"Notes from other chats (ignore them unless the request is about them): " + notes.join("\n").slice(0, 1500),
+		].join("\n");
+
+		const specialists = [{ agent: "core", job: "Solve the request with clear reasoning and a concrete answer." }];
+		if (wants.query) specialists.push({ agent: "researcher", job: "Extract verified facts from web evidence and any browsed page content." });
+		if (wants.code) specialists.push({ agent: "coder", job: "Provide concrete technical or code guidance." });
+		if (wants.plan) specialists.push({ agent: "planner", job: "Produce a prioritized multi-step plan." });
+		send({ type: "mesh", agents: specialists.map((s) => s.agent), mode: "parallel" });
+		await this.report(runId, { phase: "thinking", progress: 28, active: specialists.map((s) => s.agent), message: "Specialist mesh engaged" });
+		const tasks = await Promise.all(
+			specialists.map(async ({ agent, job }) => {
+				const t = Date.now();
+				const model = agent === "coder" ? M.coder : agent === "planner" ? M.reason : M.fast;
+				const messages = [
+					{ role: "system", content: "You are the " + agent + " specialist in Misty Haze. Be concrete, evidence-aware and actionable. Never claim an action or tool use that did not occur." },
+					{ role: "user", content: ["Mission: " + input, "Task: " + job, "Web: " + JSON.stringify(web).slice(0, 4500), "Page: " + page.slice(0, 5000), context].join("\n") },
+				];
+				let item;
+				try {
+					const { text, model: used, retries } = await askModel(this.env, run, attemptsFor(model), messages, 1500);
+					item = { agent, output: text, ms: Date.now() - t, retries, error: null, model: used };
+				} catch (e) {
+					if (e instanceof Cancelled) throw e;
+					const error = String(e?.message || e);
+					item = { agent, output: "Specialist unavailable: " + error, ms: Date.now() - t, retries: 3, error, model };
+				}
+				send({ type: "specialist", agent, preview: item.output.slice(0, 700), ms: item.ms, retries: item.retries, model: item.model });
+				return item;
+			}),
+		);
+		const findings = tasks.filter((x) => !x.error);
+		if (!findings.length) throw new Error("no specialist answered: " + tasks[0].error);
+
+		await run.ready();
+		await this.report(runId, { phase: "synthesizing", progress: 62, active: ["core", "critic"], message: "Synthesizing", tasks });
+		const share = Math.floor(10000 / findings.length); // Room for every specialist.
+		const draft = await askModel(
+			this.env,
+			run,
+			attemptsFor(M.reason),
+			[
+				{ role: "system", content: "You are Misty Haze synthesis engine. Combine specialist findings into one accurate actionable answer. Use web and page evidence. Separate facts from assumptions." },
+				{ role: "user", content: ["Request: " + input, "This chat so far: " + chat, "Findings: " + JSON.stringify(findings.map(({ agent, output }) => ({ agent, output: output.slice(0, share) }))), "Web: " + JSON.stringify(web).slice(0, 3000), "Page: " + page.slice(0, 3000)].join("\n") },
+			],
+			2000,
+		).then(
+			(r) => r.text,
+			(e) => {
+				if (e instanceof Cancelled) throw e;
+				return findings[0].output; // The core specialist's own answer, as a rule.
+			},
+		);
+
+		await run.ready();
+		await this.report(runId, { phase: "verifying", progress: 78, active: ["critic"], message: "Critic check" });
+		// The critic is a bonus: the answer goes out without it.
+		const critic = await askModel(
+			this.env,
+			run,
+			[M.fast, M.fast],
+			[
+				{ role: "system", content: "You are the critic. Find unsupported claims, omissions, contradictions. Return corrections only, or APPROVED." },
+				{ role: "user", content: "Request: " + input + "\nDraft: " + draft },
+			],
+			700,
+		).then(
+			(r) => r.text,
+			(e) => {
+				if (e instanceof Cancelled) throw e;
+				return "APPROVED";
+			},
+		);
+
+		await run.ready();
+		await this.report(runId, { phase: "finalizing", progress: 90, active: ["core"], message: "Final answer", critic });
+		const final = await this.finalAnswer(run, input, draft, critic, send);
+
+		await saveMem(this.env, this.session, "USER: " + input.slice(0, 400));
+		await saveMem(this.env, this.session, "MISTY: " + final.text.slice(0, 1200));
+		const at = Date.now();
+		const saved = (await this.ctx.storage.get("history")) || [];
+		saved.push({ role: "user", content: input, at, runId }, { role: "assistant", content: final.text, at, runId });
+		await this.ctx.storage.put("history", saved.slice(-40));
+		const telemetry = { runId, ok: true, usedDraft: final.usedDraft, truncated: final.truncated, missionMs: at - started, at: new Date(at).toISOString(), specialists: tasks.map((f) => ({ agent: f.agent, ms: f.ms, retries: f.retries, model: f.model, error: f.error })), webResults: web.length, browserChars: page.length };
+		const missions = (await this.ctx.storage.get("missionTelemetry")) || [];
+		missions.push(telemetry);
+		await this.ctx.storage.put("missionTelemetry", missions.slice(-50));
+		await this.report(runId, { status: "complete", phase: "complete", progress: 100, active: [], message: "Mission complete", response: final.text, tasks, critic, telemetry });
+		send({ type: "telemetry", ...telemetry });
+		return { response: final.text, truncated: final.truncated, tasks, critic, runId, telemetry };
+	}
+	/** Streams the answer. When no model gets through it whole, the finished draft is the answer. */
+	async finalAnswer(run, input, draft, critic, send) {
+		const messages = [
+			{ role: "system", content: "You are Misty Haze, a full agentic AI with tools. Deliver the best direct answer after applying critic feedback." },
+			{ role: "user", content: "Request: " + input + "\nDraft: " + draft + "\nCritic: " + critic },
+		];
+		for (const [i, model] of [M.fast, M.fast, M.reason].entries()) {
+			if (i) await run.wait(sleep(i * 600 + Math.random() * 600));
+			// Each start tells the apps to drop what an earlier try had written.
+			send({ type: "stream_start", model });
+			try {
+				return { ...(await streamModel(this.env, run, model, messages, 2200, (content) => send({ type: "token", content }))), usedDraft: false };
+			} catch (e) {
+				if (e instanceof Cancelled) throw e;
+				console.warn("Final answer failed:", model, String(e?.message || e));
+			}
+		}
+		return { text: draft, truncated: false, usedDraft: true };
+	}
 }
 // Every API call must send "Authorization: Bearer <api_token>", where api_token is the
 // Worker's existing secret. Fails closed when the secret is missing. The scheme name is
