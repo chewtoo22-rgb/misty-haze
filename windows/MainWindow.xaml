@@ -75,7 +75,7 @@
             <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBox x:Name="PromptBox" Grid.Column="0" Background="#0B0B12" Foreground="{StaticResource Text}" BorderBrush="#302D43" BorderThickness="1" Padding="14" FontSize="15" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" PreviewKeyDown="Prompt_PreviewKeyDown"/>
-                <Button Grid.Column="1" Content="SEND  ➜" Click="Send_Click" Width="105" Margin="10,0,0,0"/>
+                <Button x:Name="SendButton" Grid.Column="1" Content="SEND  ➜" Click="Send_Click" Width="105" Margin="10,0,0,0"/>
             </Grid>
         </Border>
     </Grid>

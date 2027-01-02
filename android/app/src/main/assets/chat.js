@@ -9,6 +9,8 @@ const sendButton = document.getElementById("send-button");
 const typingIndicator = document.getElementById("typing-indicator");
 
 let isProcessing = false;
+let request = null;
+let sentAt = 0;
 
 userInput.addEventListener("input", function () {
 	this.style.height = "auto";
@@ -25,12 +27,19 @@ userInput.addEventListener("keydown", function (e) {
 sendButton.addEventListener("click", sendMessage);
 
 async function sendMessage() {
+	// While Misty is working the send button is a stop button.
+	if (isProcessing) {
+		if (Date.now() - sentAt > 600) request.abort(); // A double tap on Send is not a stop.
+		return;
+	}
 	const message = userInput.value.trim();
-	if (message === "" || isProcessing) return;
+	if (message === "") return;
 
 	isProcessing = true;
+	request = new AbortController();
+	sentAt = Date.now();
 	userInput.disabled = true;
-	sendButton.disabled = true;
+	sendButton.textContent = "Stop";
 
 	addMessageToChat("user", message);
 	userInput.value = "";
@@ -41,6 +50,7 @@ async function sendMessage() {
 	let answered = false;
 	try {
 		await MistyClient.ask(MistyConnect.load(), message, {
+			signal: request.signal,
 			onProgress(progress) {
 				typingIndicator.textContent = progress + "…";
 			},
@@ -53,13 +63,14 @@ async function sendMessage() {
 	} catch (error) {
 		const note = error.code ? error.message : "Something went wrong in the app. Try again.";
 		assistantTextEl.textContent = answered ? assistantTextEl.textContent + "\n\n" + note : note;
+		userInput.value = message; // Nothing typed is lost.
 		MistyConnect.openFor(error);
 	} finally {
 		typingIndicator.classList.remove("visible");
 		typingIndicator.textContent = "AI is thinking...";
 		isProcessing = false;
 		userInput.disabled = false;
-		sendButton.disabled = false;
+		sendButton.textContent = "Send";
 		if (!document.querySelector("dialog[open]")) userInput.focus();
 	}
 }

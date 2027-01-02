@@ -4,6 +4,8 @@
  *
  *   GET  /api/state   checks the address and token
  *   POST /api/stream  {content} in, server-sent events out
+ *   GET  /api/history picks up an answer that was finished while the connection was down
+ *   POST /api/control stops a mission
  *
  * Every call carries "Authorization: Bearer <token>". The token is only ever put in that
  * header: never in a URL, a log line or an error message.
@@ -13,6 +15,10 @@
 
 	const MAX_CONTENT = 12000; // The Worker drops anything past this, so say so instead.
 	const IDLE_MS = 45000; // The Worker sends a heartbeat every 8 s while it works.
+	const CHECK_MS = 15000;
+	const RECOVER_MS = 120000; // How long to look for the answer after a dropped connection.
+
+	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 	class MistyError extends Error {
 		constructor(code, message) {
@@ -32,6 +38,7 @@
 		not_misty: "That address answered, but it isn't the Misty Haze app. Check it in Connection settings.",
 		unreachable: "Couldn't reach Misty Haze. Check your connection and the address.",
 		dropped: "The connection dropped before Misty finished. Try again.",
+		stopped: "Stopped.",
 		empty: "Misty sent back an empty answer. Try again.",
 		too_long: `That message is too long. The limit is ${MAX_CONTENT} characters.`,
 	};
@@ -79,8 +86,11 @@
 
 	/** Checks the address and token without starting a mission. Returns the Worker's version. */
 	async function checkConnection(connection) {
-		const response = await call(connection, "/api/state", { method: "GET" }, "application/json");
-		const state = await response.json().catch(() => null);
+		const response = await call(connection, "/api/state", { method: "GET", signal: AbortSignal.timeout(CHECK_MS) }, "application/json");
+		const state = await response.json().catch((error) => {
+			if (error.name === "SyntaxError") return null;
+			throw fail("unreachable");
+		});
 		if (!state || !state.version) throw fail("not_misty");
 		return { version: String(state.version) };
 	}
@@ -121,15 +131,40 @@
 		return "";
 	}
 
+	/** The answer to a mission whose connection dropped. The Worker finishes it and keeps it in the history. */
+	async function recover(connection, runId, { signal, onProgress, pollMs, recoverMs }) {
+		const until = Date.now() + recoverMs;
+		const get = async (path) => (await call(connection, path, { method: "GET", signal: AbortSignal.timeout(CHECK_MS) }, "application/json")).json();
+		while (Date.now() < until && !signal?.aborted) {
+			if (onProgress) onProgress("Connection lost, getting your answer");
+			try {
+				// The state first: once it says the mission is over, the history is complete.
+				const { live } = await get("/api/state");
+				const { history } = await get("/api/history");
+				const answer = history.find((m) => m.runId === runId && m.role === "assistant");
+				if (answer) return answer.content;
+				if (live.runId !== runId || !["working", "paused"].includes(live.status)) return "";
+			} catch (error) {
+				if (error.code === "refused" || error.code === "not_misty") return "";
+				// Still offline.
+			}
+			await sleep(pollMs);
+		}
+		return "";
+	}
+
 	/**
 	 * Sends one message and resolves with the full answer.
-	 * onText gets the whole answer so far; onProgress gets a short status line.
+	 * onText gets the whole answer so far; onProgress gets a short status line. Aborting `signal` stops the mission.
 	 */
-	async function ask(connection, message, { mode = "chat", onText, onProgress, idleMs = IDLE_MS } = {}) {
+	async function ask(connection, message, { mode = "chat", onText, onProgress, signal, idleMs = IDLE_MS, pollMs = 3000, recoverMs = RECOVER_MS } = {}) {
 		const content = (MODE_PREFIX[mode] || "") + String(message || "").trim();
 		if (content.length > MAX_CONTENT) throw fail("too_long");
 
 		const abort = new AbortController();
+		const stop = () => abort.abort();
+		signal?.addEventListener("abort", stop);
+		let runId = "";
 		let idle = setTimeout(() => abort.abort(), idleMs);
 		const response = await call(
 			connection,
@@ -143,7 +178,8 @@
 			"text/event-stream",
 		).catch((error) => {
 			clearTimeout(idle);
-			throw error;
+			signal?.removeEventListener("abort", stop);
+			throw signal?.aborted ? fail("stopped") : error;
 		});
 
 		const reader = response.body.getReader();
@@ -164,23 +200,39 @@
 				const taken = takeEvents(buffer + decoder.decode(chunk.value, { stream: true }));
 				buffer = taken.rest;
 				for (const event of taken.events) {
+					runId = event.runId || runId;
 					if (event.type === "token" && typeof event.content === "string") {
 						text += event.content;
 						if (onText) onText(text);
 					} else if (event.type === "done") {
-						const full = String(event.response || "") || text;
+						let full = String(event.response || "") || text;
 						if (!full.trim()) throw fail("empty");
+						if (event.truncated) full += "\n\n(This answer reached its length limit. Ask Misty to continue.)";
 						if (onText) onText(full);
 						return full;
 					} else if (event.type === "error") {
 						throw fail("server", "Misty Haze hit an error while answering. Try again.");
-					} else if (onProgress) {
+					} else {
+						if (event.type === "stream_start") text = ""; // A new try starts from the top.
 						const progress = progressText(event);
-						if (progress) onProgress(progress);
+						if (progress && onProgress) onProgress(progress);
 					}
 				}
 			}
+		} catch (error) {
+			if (signal?.aborted) {
+				const body = JSON.stringify({ action: "cancel", runId });
+				const headers = { "content-type": "application/json" };
+				if (runId) await call(connection, "/api/control", { method: "POST", headers, body, signal: AbortSignal.timeout(CHECK_MS) }, "application/json").catch(() => {});
+				throw fail("stopped");
+			}
+			const answer = error.code === "dropped" && runId ? await recover(connection, runId, { signal, onProgress, pollMs, recoverMs }) : "";
+			if (signal?.aborted) throw fail("stopped");
+			if (!answer) throw error;
+			if (onText) onText(answer);
+			return answer;
 		} finally {
+			signal?.removeEventListener("abort", stop);
 			clearTimeout(idle);
 			reader.cancel().catch(() => {});
 		}

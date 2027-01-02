@@ -458,6 +458,7 @@ describe("MistyAgentDO request parsing", () => {
 			ctx,
 			env: {},
 			session: "test-agent",
+			runs: new Map(),
 			live: { status: "idle", phase: "idle", progress: 0, active: [], message: "Ready" },
 		});
 		return agent;

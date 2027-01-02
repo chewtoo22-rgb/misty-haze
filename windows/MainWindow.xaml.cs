@@ -9,7 +9,8 @@ public partial class MainWindow : Window
 {
     private readonly MistyClient _client = new();
     private string _mode = "chat";
-    private bool _busy;
+    private CancellationTokenSource? _request; // Set while Misty is working.
+    private DateTime _sentAt;
 
     public MainWindow()
     {
@@ -35,7 +36,12 @@ public partial class MainWindow : Window
         PromptBox.ToolTip = mode == "code" ? "Describe code to build or fix" : mode == "agent" ? "Describe a computer task" : "Ask Misty anything";
     }
 
-    private async void Send_Click(object sender, RoutedEventArgs e) => await SendAsync();
+    // While Misty is working the send button is a stop button.
+    private async void Send_Click(object sender, RoutedEventArgs e)
+    {
+        if (_request is null) await SendAsync();
+        else if (DateTime.UtcNow - _sentAt > TimeSpan.FromMilliseconds(600)) _request.Cancel(); // A double click on Send is not a stop.
+    }
 
     private async void Prompt_PreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -48,11 +54,14 @@ public partial class MainWindow : Window
 
     private async Task SendAsync()
     {
-        if (_busy) return;
+        if (_request is not null) return;
         var prompt = PromptBox.Text.Trim();
         if (prompt.Length == 0) return;
 
-        _busy = true;
+        using var request = new CancellationTokenSource();
+        _request = request;
+        _sentAt = DateTime.UtcNow;
+        SendButton.Content = "STOP  ■";
         StatusText.Text = "● THINKING";
         StatusText.Foreground = (Brush)FindResource("Accent");
         PromptBox.Clear();
@@ -64,24 +73,35 @@ public partial class MainWindow : Window
             var connection = ConnectionSettings.Load();
             await _client.AskAsync(connection.BaseUrl, connection.Token, prompt, _mode,
                 text => { assistant.Text = text; ConversationScroll.ScrollToEnd(); },
-                progress => StatusText.Text = $"● {progress}");
+                progress => StatusText.Text = $"● {progress}", request.Token);
         }
         catch (MistyException ex)
         {
             assistant.Text = assistant.Text.Length > 0 ? $"{assistant.Text}\n\n{ex.Message}" : ex.Message;
+            PutBack(prompt);
             if (ex.FixInSettings) OpenSettings(ex.Message);
         }
         catch (Exception)
         {
             assistant.Text = "Something went wrong in the app. Try again.";
+            PutBack(prompt);
         }
         finally
         {
-            _busy = false;
+            _request = null;
+            SendButton.Content = "SEND  ➜";
             StatusText.Text = "● READY";
             StatusText.Foreground = (Brush)FindResource("Accent2");
             PromptBox.Focus();
         }
+    }
+
+    /// <summary>Puts a message that wasn't answered back in the box, unless something new is typed there.</summary>
+    private void PutBack(string prompt)
+    {
+        if (PromptBox.Text.Length > 0) return;
+        PromptBox.Text = prompt;
+        PromptBox.CaretIndex = prompt.Length;
     }
 
     private TextBlock AddBubble(string speaker, string text, bool assistant)

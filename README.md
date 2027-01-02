@@ -1,6 +1,6 @@
 # Misty Haze
 
-> **Live Worker:** `src/worker.js` is the Misty Haze 6.3.0 agent that runs on Cloudflare (a Durable Object per session, D1 memory, Browser Rendering for web search, and Workers AI models `llama-3.3-70b-instruct-fp8-fast`, `gpt-oss-20b` and `qwen2.5-coder-32b-instruct`). Its API lives under `/api/` (`/api/stream`, `/api/message`, `/api/state`, `/api/history`, `/api/control`, `/api/diagnostics`, with `?session=`). Every API call must send `Authorization: Bearer <api_token>`, the Worker's `api_token` secret; calls without it get 401. `?session=` must be 1-64 characters from `A-Z a-z 0-9 _ -` (400 otherwise; a missing or empty `?session=` means the `default` session), request bodies are capped at 1 MiB (413), GET routes (`state`, `history`, `diagnostics`, `telemetry`) and POST routes (`stream`, `message`, `control`) answer other methods with 405, and invalid JSON on `stream`/`message` gets 400. The template chat code in `src/index.ts` is not deployed. D1 schema: `schema.sql`.
+> **Live Worker:** `src/worker.js` is the Misty Haze 6.4.0 agent that runs on Cloudflare (a Durable Object per session, D1 memory, Browser Rendering for web search, and Workers AI models `llama-3.3-70b-instruct-fp8-fast`, `gpt-oss-20b` and `qwen2.5-coder-32b-instruct`). Its API lives under `/api/` (`/api/stream`, `/api/message`, `/api/state`, `/api/history`, `/api/control`, `/api/diagnostics`, with `?session=`). Every API call must send `Authorization: Bearer <api_token>`, the Worker's `api_token` secret; calls without it get 401. `?session=` must be 1-64 characters from `A-Z a-z 0-9 _ -` (400 otherwise; a missing or empty `?session=` means the `default` session), request bodies are capped at 1 MiB (413), GET routes (`state`, `history`, `diagnostics`, `telemetry`) and POST routes (`stream`, `message`, `control`) answer other methods with 405, and invalid JSON on `stream`/`message` gets 400. The template chat code in `src/index.ts` is not deployed. D1 schema: `schema.sql`.
 
 ## Apps
 
@@ -10,14 +10,23 @@ The web UI (`public/`), the Android app (`android/`) and the Windows app (`windo
 | --- | --- |
 | `GET /api/state` | **Save and test** in Connection settings |
 | `POST /api/stream` with `{"content": "..."}` | Chat. The answer streams back as server-sent events |
+| `GET /api/state`, `GET /api/history` | Picking up the answer after a dropped connection. The Worker finishes a mission that nobody is listening to |
+| `POST /api/control` with `{"action": "cancel", "runId": "..."}` | The Stop button. `pause` and `resume` work too; a mission that isn't running gets 409 |
 
-Both need `Authorization: Bearer <api_token>`. Open **Connection settings** in the app once and enter your Worker's address and token. Neither is in the code.
+All of them need `Authorization: Bearer <api_token>`. Open **Connection settings** in the app once and enter your Worker's address and token. Neither is in the code.
 
 | App | Where the token is kept |
 | --- | --- |
 | Android | Encrypted with a key held in the Android Keystore |
 | Windows | `%LOCALAPPDATA%\MistyHaze\connection.json`, encrypted for your Windows account (DPAPI) |
 | Web | This tab only, or the browser's local storage if you tick **Remember on this device** |
+
+Good to know about the answers:
+
+- A busy or silent model is tried again, then another model is tried. If the final step still fails, the finished draft is the answer.
+- `truncated: true` in the `done` event means the answer hit the length limit.
+- Each session is answered from its own history. Notes from other sessions are passed along separately, labelled as such.
+- Web search sends one short phrase (200 characters at most) to DuckDuckGo, or to r.jina.ai if the browser finds nothing. Long messages are never sent whole.
 
 The Worker does not serve the web UI: open `public/index.html` in a browser. The web and Android apps share `public/shared/`. `windows/MistyClient.cs` does the same job for Windows, so change them together.
 

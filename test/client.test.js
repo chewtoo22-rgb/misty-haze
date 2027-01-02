@@ -36,6 +36,7 @@ beforeEach(() => {
 			},
 		},
 		session: "test",
+		runs: new Map(),
 		live: { status: "idle" },
 	});
 	const env = { api_token: TOKEN, MISTY_AGENT: { idFromName: (name) => name, get: () => agent } };
@@ -50,7 +51,7 @@ afterEach(() => {
 
 describe("shared client against the real Worker", () => {
 	it("checks the address and token", async () => {
-		expect(await checkConnection(connection)).toEqual({ version: "6.3.0" });
+		expect(await checkConnection(connection)).toEqual({ version: "6.4.0" });
 	});
 
 	it("streams an answer from a route the Worker serves, with the token", async () => {
@@ -99,6 +100,67 @@ describe("shared client against the real Worker", () => {
 			throw new TypeError("offline");
 		};
 		await expect(ask(connection, "hi")).rejects.toMatchObject({ code: "unreachable" });
+	});
+});
+
+describe("when the connection drops", () => {
+	const events = (...list) =>
+		new Response(list.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+	const json = (x) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+	const fast = { pollMs: 5, recoverMs: 2000 };
+
+	it("picks up the answer that the Worker finished", async () => {
+		let polls = 0;
+		globalThis.fetch = async (url) => {
+			if (url.endsWith("/stream")) return events({ type: "status", runId: "r1" }, { type: "token", content: "ha" });
+			if (url.endsWith("/state")) {
+				if (++polls === 1) throw new TypeError("offline");
+				return json({ live: { runId: "r1", status: polls < 4 ? "working" : "complete" } });
+			}
+			return json({ history: polls < 4 ? [] : [{ runId: "r1", role: "user", content: "q" }, { runId: "r1", role: "assistant", content: "whole" }] });
+		};
+		const shown = [];
+		expect(await ask(connection, "q", { ...fast, onText: (t) => shown.push(t) })).toBe("whole");
+		expect(shown).toEqual(["ha", "whole"]);
+		expect(polls).toBe(4);
+	});
+
+	it("stops looking when the mission failed", async () => {
+		globalThis.fetch = async (url) => {
+			if (url.endsWith("/stream")) return events({ type: "status", runId: "r1" });
+			return json(url.endsWith("/state") ? { live: { runId: "r1", status: "error" } } : { history: [] });
+		};
+		await expect(ask(connection, "q", fast)).rejects.toMatchObject({ code: "dropped" });
+	});
+
+	it("starts the text again when the Worker tries again, and says when an answer hit the limit", async () => {
+		globalThis.fetch = async () =>
+			events({ type: "stream_start" }, { type: "token", content: "half" }, { type: "stream_start" }, { type: "token", content: "whole" }, { type: "done", response: "whole", truncated: true });
+		const shown = [];
+		const answer = await ask(connection, "q", { onText: (t) => shown.push(t) });
+		expect(shown.slice(0, 2)).toEqual(["half", "whole"]);
+		expect(answer).toMatch(/^whole\n\n\(This answer reached its length limit/);
+	});
+
+	it("stopping cancels the mission on the Worker", async () => {
+		const calls = [];
+		globalThis.fetch = async (url, { body, signal }) => {
+			calls.push([new URL(url).pathname, body]);
+			if (!url.endsWith("/stream")) return json({ ok: true });
+			return new Response(
+				new ReadableStream({
+					start(c) {
+						c.enqueue(new TextEncoder().encode('data: {"type":"status","runId":"r9"}\n\n'));
+						signal.addEventListener("abort", () => c.error(new Error("aborted")));
+					},
+				}),
+				{ headers: { "content-type": "text/event-stream" } },
+			);
+		};
+		const stop = new AbortController();
+		setTimeout(() => stop.abort(), 30);
+		await expect(ask(connection, "q", { signal: stop.signal })).rejects.toMatchObject({ code: "stopped" });
+		expect(calls.at(-1)).toEqual(["/api/control", '{"action":"cancel","runId":"r9"}']);
 	});
 });
 
