@@ -153,7 +153,9 @@ function unwrapDdg(href) {
 	}
 }
 const ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'", "&nbsp;": " " };
-const plainText = (html) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|nbsp|#39|#x27);/g, (e) => ENTITIES[e]).replace(/\s+/g, " ").trim();
+// Everything between a "<" and the next ">" goes, and no "<" stays.
+const withoutTags = (html) => html.split("<").map((part, i) => (i ? part.slice(part.indexOf(">") + 1) : part)).join("");
+const plainText = (html) => withoutTags(html).replace(/&(amp|lt|gt|quot|nbsp|#39|#x27);/g, (e) => ENTITIES[e]).replace(/\s+/g, " ").trim();
 const result = (rank, title, url, snippet) => ({ rank, title: title.slice(0, 200), url: url.slice(0, 500), snippet: snippet.slice(0, 300) });
 
 function parseDdgHtml(html) {
